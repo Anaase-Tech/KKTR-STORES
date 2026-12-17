@@ -6,6 +6,7 @@ const { getAuth } = require("firebase-admin/auth");
 const { FieldValue, Timestamp, getFirestore } = require("firebase-admin/firestore");
 const { setGlobalOptions } = require("firebase-functions/v2");
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
+const { defineSecret } = require("firebase-functions/params");
 const { logger } = require("firebase-functions/logger");
 const {
   createPasswordCredential,
@@ -17,6 +18,7 @@ const {
   verifyPasswordCredential
 } = require("./src/passwords");
 const { normalizeWorkerName, validateWorkerInput } = require("./src/workers");
+const { createAssistantHandler } = require("./src/assistant");
 
 if (getApps().length === 0) initializeApp();
 
@@ -29,6 +31,7 @@ const DEPARTMENTS = new Set([
 const ROLES = new Set(["admin", "coo", "store_manager", "hr", "dept"]);
 const RATE_WINDOW_MS = 15 * 60 * 1000;
 const RATE_RECORD_TTL_MS = 48 * 60 * 60 * 1000;
+const GROQ_API_KEY = defineSecret("GROQ_API_KEY");
 
 setGlobalOptions({ region: "us-central1", maxInstances: 10 });
 
@@ -102,6 +105,26 @@ async function getCallerProfile(request) {
   }
   return { uid, profile };
 }
+
+const askStoreAssistant = createAssistantHandler({
+  getCallerProfile,
+  assertRateLimit,
+  db,
+  secret: GROQ_API_KEY
+});
+
+exports.askStoreAssistant = onCall({
+  maxInstances: 4,
+  timeoutSeconds: 20,
+  secrets: [GROQ_API_KEY]
+}, async request => {
+  try {
+    return await askStoreAssistant(request);
+  } catch (error) {
+    if (error instanceof HttpsError) throw error;
+    throw new HttpsError("unavailable", "The assistant is temporarily unavailable.");
+  }
+});
 
 async function assertAdministrator(request) {
   const caller = await getCallerProfile(request);

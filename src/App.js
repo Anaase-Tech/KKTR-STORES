@@ -3892,7 +3892,7 @@ function ShareCard({sh,title,sigName}){
   );
 }
 
-function AIModule({user}){
+function AIModule(){
   const [msgs,setMsgs]=useState([{role:"assistant",text:
     "Hello! I'm your KKTR AI assistant.\nAsk about stock, restock alerts, or pending requisitions."}]);
   const [input,setInput]=useState("");
@@ -3900,78 +3900,16 @@ function AIModule({user}){
   const [online,setOnline]=useState(navigator.onLine);
   const bottomRef=useRef(null);
 
-  // Cache data to avoid repeated Firestore reads
-  const cache=useRef({lubes:[],items:[],reqs:[]});
-
   useEffect(()=>{
     const on=()=>setOnline(true); const of2=()=>setOnline(false);
     window.addEventListener("online",on); window.addEventListener("offline",of2);
-    // Load data into cache once via listeners
-    const uL=onSnapshot(collection(db,"lubricants"),
-      s=>{ cache.current.lubes=s.docs.map(d=>({id:d.id,...d.data()})); });
-    const uI=onSnapshot(collection(db,"storeItems"),
-      s=>{ cache.current.items=s.docs.map(d=>({id:d.id,...d.data()})); });
-    const uR=onSnapshot(query(collection(db,"requisitions"),where("status","==","pending")),
-      s=>{ cache.current.reqs=s.docs.map(d=>({id:d.id,...d.data()})); });
     return()=>{
       window.removeEventListener("online",on);
       window.removeEventListener("offline",of2);
-      uL(); uI(); uR();
     };
   },[]);
 
   useEffect(()=>{bottomRef.current?.scrollIntoView({behavior:"smooth"});},[msgs]);
-
-  // Intent detection — smarter than .includes()
-  const detectIntent=(q)=>{
-    if(/low|restock|below|running.?out|shortage/i.test(q)) return "restock";
-    if(/stock|inventory|available|how.?much|quantity/i.test(q)) return "stock";
-    if(/requisition|pending|request|approval/i.test(q)) return "reqs";
-    if(/predict|forecast|soon|days|risk/i.test(q)) return "predict";
-    return "general";
-  };
-
-  const getLocal=(q)=>{
-    const intent=detectIntent(q);
-    const lubes=cache.current.lubes;
-    const items=cache.current.items;
-    const reqs=cache.current.reqs;
-    const lowL=lubes.filter(l=>(l.currentStock||0)<(l.minStock||0));
-    const lowI=items.filter(i=>(i.currentStock||0)<(i.minStock||0));
-
-    if(intent==="restock"){
-      if(!lowL.length&&!lowI.length) return "✅ All stock levels are above minimum.";
-      let r="⚠ Restock Needed:\n\n";
-      lowL.forEach(l=>r+=`🛢 ${l.name}: ${l.currentStock||0} ${l.unit} (min ${l.minStock})\n`);
-      lowI.forEach(i=>r+=`📦 ${i.name}: ${i.currentStock||0} (min ${i.minStock})\n`);
-      return r;
-    }
-    if(intent==="stock"){
-      let r="📊 Current Stock:\n\n🛢 Lubricants:\n";
-      lubes.forEach(l=>r+=`  ${l.name}: ${l.currentStock||0} ${l.unit}${
-        (l.currentStock||0)<(l.minStock||0)?" ⚠ LOW":""}\n`);
-      r+=`\n📦 Store Items: ${items.length} tracked\n`;
-      if(lowL.length+lowI.length>0)
-        r+=`\n⚠ ${lowL.length+lowI.length} items need restocking`;
-      return r;
-    }
-    if(intent==="reqs"){
-      if(!reqs.length) return "✅ No pending requisitions.";
-      let r=`📋 ${reqs.length} Pending Requisition${reqs.length>1?"s":""}:\n\n`;
-      reqs.forEach(x=>r+=`• ${x.item} — ${x.dept} (${x.qty} ${x.unit||""})\n`);
-      return r;
-    }
-    if(intent==="predict"){
-      // Basic risk prediction
-      const atRisk=lubes.filter(l=>(l.currentStock||0)<(l.minStock||0)*1.5);
-      if(!atRisk.length) return "✅ No stock at risk of running out soon.";
-      let r="⚠ Stock At Risk Soon:\n\n";
-      atRisk.forEach(l=>r+=`🛢 ${l.name}: ${l.currentStock||0} ${l.unit} (may run out soon)\n`);
-      return r;
-    }
-    // Only call Claude API if local can't answer
-    return null;
-  };
 
   const send=async()=>{
     if(!input.trim()||loading) return;
@@ -3979,53 +3917,22 @@ function AIModule({user}){
     setMsgs(m=>[...m,{role:"user",text:q}]);
     setInput(""); setLoading(true);
     try {
-      // Local first — free and instant
-      const local=getLocal(q);
-      if(local){
-        setMsgs(m=>[...m,{role:"assistant",
-          text:local+(!online?"\n\n📡 Offline mode":"")}]);
-        setLoading(false); return;
-      }
-      // Offline fallback
       if(!online){
         setMsgs(m=>[...m,{role:"assistant",
-          text:"📡 You're offline. Ask about stock, restock, or requisitions."}]);
-        setLoading(false); return;
+          text:"📡 You're offline. Reconnect to ask the assistant."}]);
+        return;
       }
-      // Claude API — uses cached data, not fresh reads
-      const lubes=cache.current.lubes;
-      const items=cache.current.items;
-      const sys=`You are a store assistant for Kete Krachi Timber Recovery (Ghana).
-Help ${user?.name||"User"}.
-
-Lubricants: ${JSON.stringify(lubes.map(l=>({name:l.name,qty:l.currentStock||0,unit:l.unit,min:l.minStock})))}
-Store Items (top 10): ${JSON.stringify(items.slice(0,10).map(i=>({name:i.name,qty:i.currentStock||0})))}
-
-Rules: Be concise. Focus on inventory insights. Reply in plain text.`;
-
-      const history=msgs.slice(-4).map(m=>({
-        role:m.role==="assistant"?"assistant":"user",content:m.text}));
-      const res=await fetch("https://api.anthropic.com/v1/messages",{
-        method:"POST",
-        headers:{
-          "Content-Type":"application/json",
-          "anthropic-version":"2023-06-01",
-          "anthropic-dangerous-allow-browser":"true"
-        },
-        body:JSON.stringify({
-          model:"claude-sonnet-4-20250514",max_tokens:600,
-          system:sys,messages:[...history,{role:"user",content:q}]
-        })
-      });
-      if(!res.ok) throw new Error("AI request failed ("+res.status+")");
-      const dat=await res.json();
-      const text=dat?.content?.[0]?.text||dat?.content?.find(b=>b?.type==="text")?.text||"No response.";
-      setMsgs(m=>[...m,{role:"assistant",text}]);
-    } catch(e){
+      const history=msgs.slice(-4).map(m=>({role:m.role,content:m.text.slice(-500)}));
+      const response=await callBackend("askStoreAssistant",{question:q,history});
+      const answer=response?.data?.answer;
+      if(typeof answer!=="string"||!answer.trim()) throw new Error("invalid-answer");
+      setMsgs(m=>[...m,{role:"assistant",text:answer}]);
+    } catch{
       setMsgs(m=>[...m,{role:"assistant",
-        text:"⚠ "+e.message+"\nTry: 'What needs restocking?' or 'Stock summary'"}]);
+        text:"⚠ The assistant is temporarily unavailable. Please try again."}]);
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   return(
@@ -4068,7 +3975,7 @@ Rules: Be concise. Focus on inventory insights. Reply in plain text.`;
       <div style={{display:"flex",gap:"8px",paddingBottom:"4px",paddingTop:"6px",
         paddingLeft:"12px",paddingRight:"12px",
         position:"sticky",bottom:0,background:C.cream}}>
-        <input value={input} onChange={e=>setInput(e.target.value)}
+        <input value={input} maxLength={1500} onChange={e=>setInput(e.target.value)}
           onKeyDown={e=>e.key==="Enter"&&send()}
           placeholder="Ask about stock, alerts…"
           style={{flex:1,padding:"11px 16px",border:`1.5px solid ${C.border}`,

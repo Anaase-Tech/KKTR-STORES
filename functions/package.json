@@ -8,7 +8,7 @@
   },
   "scripts": {
     "test": "node --test",
-    "check": "node --check index.js && node --check src/passwords.js"
+    "check": "node --check index.js && node --check src/passwords.js && node --check src/workers.js && node --check src/assistant.js"
   },
   "dependencies": {
     "firebase-admin": "14.5.0",

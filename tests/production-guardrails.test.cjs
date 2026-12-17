@@ -5,6 +5,7 @@ const path = require("node:path");
 
 const root = path.resolve(__dirname, "..");
 const app = fs.readFileSync(path.join(root, "src/App.js"), "utf8");
+const functionsSource = fs.readFileSync(path.join(root, "functions/index.js"), "utf8");
 const entry = fs.readFileSync(path.join(root, "src/index.js"), "utf8");
 const serviceWorker = fs.readFileSync(path.join(root, "public/sw.js"), "utf8");
 
@@ -101,13 +102,14 @@ test("COO report delivery uses a consistent schema and does not claim failed wri
   const end = app.indexOf("// ─── PDF EXPORT", start);
   assert.ok(start >= 0 && end > start, "shared report writer must exist");
   const writer = app.slice(start, end);
-  assert.match(writer, /transaction\.set\(reportRef/);
-  assert.match(writer, /targetRole:toRole/);
-  assert.match(writer, /toRole,/);
-  assert.match(writer, /submittedBy:from/);
-  assert.match(writer, /period,/);
-  assert.match(writer, /transaction\.set\(notificationRef/);
+  assert.match(writer, /callBackend\("submitReportToCOO"/);
+  assert.match(writer, /result\?\.ok\|\|!result\?\.reportId/);
   assert.doesNotMatch(writer, /catch\s*\(/, "report write errors must reach the caller");
+  assert.match(functionsSource, /exports\.submitReportToCOO = onCall/);
+  assert.match(functionsSource, /submittedByUid: uid/);
+  assert.match(functionsSource, /targetRole: "coo"/);
+  assert.match(functionsSource, /transaction\.create\(reportRef, report\)/);
+  assert.match(functionsSource, /toUserId: recipient\.uid/);
   const cooStart = app.indexOf("function COOHRReport(");
   const cooEnd = app.indexOf("\nfunction ", cooStart + 1);
   const coo = app.slice(cooStart, cooEnd < 0 ? app.length : cooEnd);
@@ -119,7 +121,25 @@ test("COO report delivery uses a consistent schema and does not claim failed wri
   const dashboard = app.slice(dashboardStart, dashboardEnd < 0 ? app.length : dashboardEnd);
   assert.match(dashboard, /r\.targetRole==="coo"\|\|r\.toRole==="coo"/);
   assert.doesNotMatch(app, /233XXXXXXXXX|coo@kktr\.com/);
-  assert.match(app, /delivery is unavailable until an authorized administrator configures and verifies/);
+  assert.match(app, /WhatsApp delivery remains unavailable until a verified COO number is configured/);
+  assert.match(app, /Email delivery remains unavailable until a verified COO address is configured/);
+});
+
+test("AI provider access is server-only, secret-bound, authenticated and read-only", () => {
+  const appSource = app;
+  const functionsSource = fs.readFileSync(path.join(root, "functions/index.js"), "utf8");
+  const assistantSource = fs.readFileSync(path.join(root, "functions/src/assistant.js"), "utf8");
+  assert.doesNotMatch(appSource, /api\.(?:groq|anthropic)\.com|dangerous-allow-browser/i);
+  assert.match(appSource, /callBackend\("askStoreAssistant"/);
+  assert.match(functionsSource, /defineSecret\("GROQ_API_KEY"\)/);
+  assert.match(functionsSource, /exports\.askStoreAssistant = onCall\(/);
+  assert.match(functionsSource, /maxInstances: 4,\s*timeoutSeconds: 20/);
+  assert.match(functionsSource, /secrets: \[GROQ_API_KEY\]/);
+  assert.match(assistantSource, /https:\/\/api\.groq\.com\/openai\/v1\/chat\/completions/);
+  assert.match(assistantSource, /MAX_CONTEXT_RECORDS = 25/);
+  assert.match(assistantSource, /MAX_CONTEXT_CHARS = 24000/);
+  assert.doesNotMatch(assistantSource, /transaction\.(?:set|update|create|delete)|\.add\(/);
+  assert.doesNotMatch(functionsSource.slice(functionsSource.indexOf("const askStoreAssistant"), functionsSource.indexOf("async function assertAdministrator")), /logger\.(?:info|debug|error).*request|console\./);
 });
 
 
